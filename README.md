@@ -11,7 +11,7 @@ Built for the **Twilio Voice AI Hackathon - Track 2: The Voice-First NPC**.
 ```
 caller --phone--> Twilio number --webhook--> app.py (/voice, /turn, /wait)
                      |  speech-to-text (<Gather input="speech">)     |
-                     |  text-to-speech (<Say> Polly neural voice)    +--> small local model (Ollama)
+                     |  text-to-speech (<Say> Polly neural voice)    +--> free OpenRouter model (or local Ollama)
 ```
 
 1. `/voice` greets the caller and opens a speech `<Gather>`.
@@ -21,8 +21,9 @@ caller --phone--> Twilio number --webhook--> app.py (/voice, /turn, /wait)
 4. `/wait` speaks Juniper's answer as soon as it is ready and opens the next `<Gather>`
    (the caller can talk over her - barge-in is on by default).
 
-The whole server is one Python file using only the standard library. The model runs on your own hardware
-(any Ollama model; we use `gemma3:1b`), so a call costs only Twilio minutes.
+The whole server is one Python file using only the standard library. Juniper's brain is a free OpenRouter
+model (`nvidia/nemotron-3.5-lightning:free`, reasoning off, about 2 s per answer) with a key capped at $0, and it
+falls back to a local Ollama model. A call costs only Twilio minutes.
 
 ## Character rules (in the prompt)
 
@@ -34,7 +35,8 @@ The whole server is one Python file using only the standard library. The model r
 ## Run it
 
 ```
-OLLAMA_URL=http://127.0.0.1:11434 JUNIPER_MODEL=gemma3:1b python app.py
+OPENROUTER_API_KEY=sk-or-... python app.py                                 # free cloud models
+OLLAMA_URL=http://127.0.0.1:11434 JUNIPER_MODEL=gemma3:1b python app.py    # or fully local
 cloudflared tunnel --url http://127.0.0.1:7831        # or any HTTPS tunnel / host
 ```
 

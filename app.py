@@ -1,12 +1,13 @@
 """Call Juniper - a voice-first NPC you can phone (Twilio Voice AI Hackathon, Track 2).
 
 Twilio does the listening (<Gather input="speech">) and the talking (<Say>, Amazon Polly neural voice).
-This server answers Twilio's webhooks and asks a small local language model (any Ollama server) what
-Juniper says next. A live caller can't wait in silence, so while the model thinks Twilio is kept on the
+This server answers Twilio's webhooks and asks a language model what Juniper says next: a free OpenRouter
+model when OPENROUTER_API_KEY is set (about 2 s), otherwise any local Ollama model. A live caller can't wait in silence, so while the model thinks Twilio is kept on the
 line with a 1-second <Pause> and a <Redirect> back to /wait.
 
   pip install nothing  (standard library only)
-  OLLAMA_URL=http://127.0.0.1:11434 JUNIPER_MODEL=gemma3:1b python app.py
+  OPENROUTER_API_KEY=sk-or-...  python app.py      # free models, key can be capped at $0
+  OLLAMA_URL=http://127.0.0.1:11434 JUNIPER_MODEL=gemma3:1b python app.py   # or fully local
   then expose port 7831 over HTTPS (e.g. `cloudflared tunnel --url http://127.0.0.1:7831`)
   and set your Twilio number's Voice webhook to  https://<your-host>/voice  (POST)
 
@@ -58,10 +59,38 @@ def log(**kw):
 JOBS = {}               # job id -> answer text (None while thinking)
 
 
-def _think(job, prompt):
+FAST_MODELS = ["nvidia/nemotron-3.5-lightning:free", "liquid/lfm-3-1.7b:free"]
+OPENROUTER_KEY = os.environ.get("OPENROUTER_API_KEY", "")   # optional: free cloud models answer in ~2 s
+
+
+def _openrouter(hist):
+    msgs = [{"role": "system", "content": PERSONA}]
+    for who, t in hist[-8:]:
+        msgs.append({"role": "user" if who == "c" else "assistant", "content": t})
+    for m in FAST_MODELS:
+        try:
+            q = urllib.request.Request("https://openrouter.ai/api/v1/chat/completions",
+                                       headers={"Authorization": "Bearer " + OPENROUTER_KEY,
+                                                "Content-Type": "application/json"},
+                                       data=json.dumps({"model": m, "messages": msgs, "max_tokens": 160,
+                                                        "temperature": 0.6, "reasoning": {"enabled": False}}).encode())
+            with urllib.request.urlopen(q, timeout=20) as r:
+                txt = (json.loads(r.read())["choices"][0]["message"].get("content") or "").strip()
+            if txt:
+                return txt
+        except Exception as e:
+            log(ev="fast_fail", model=m, err=str(e)[:100])
+    return ""
+
+
+def _think(job, hist):
+    if OPENROUTER_KEY:
+        txt = _openrouter(hist)
+        if txt:
+            JOBS[job] = clean(txt); return
     try:
         q = urllib.request.Request(OLLAMA + "/api/generate", headers={"Content-Type": "application/json"},
-                                   data=json.dumps({"model": MODEL, "prompt": prompt, "stream": False,
+                                   data=json.dumps({"model": MODEL, "prompt": prompt_for(hist), "stream": False,
                                                     "options": {"num_predict": 80, "temperature": 0.6,
                                                                 "repeat_penalty": 1.15}}).encode())
         with urllib.request.urlopen(q, timeout=110) as r:
@@ -94,7 +123,7 @@ def clean(t):
 def submit(hist):
     job = hashlib.sha1(("%s%s" % (time.time(), len(hist))).encode()).hexdigest()[:12]
     JOBS[job] = None
-    threading.Thread(target=_think, args=(job, prompt_for(hist)), daemon=True).start()
+    threading.Thread(target=_think, args=(job, list(hist)), daemon=True).start()
     return job
 
 
